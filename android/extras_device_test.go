@@ -148,7 +148,7 @@ func TestRequirementsAreFoundOnThisMachine(t *testing.T) {
 	start := time.Now()
 	reqs := Backend{}.Requirements(context.Background())
 	t.Logf("%+v in %s", reqs, time.Since(start))
-	if len(reqs) != 2 || reqs[0].Found == "" {
+	if len(reqs) != 1 || reqs[0].Found == "" {
 		t.Fatalf("got %+v", reqs)
 	}
 }

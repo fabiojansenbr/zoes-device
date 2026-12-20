@@ -112,6 +112,7 @@ type viewer struct {
 	inFlight []sent
 	acked    int
 	delay    time.Duration
+	least    time.Duration
 	backlog  int
 	dropped  int
 	frames   int
@@ -336,10 +337,11 @@ func (v *viewer) enqueue(b []byte) bool {
 	}
 }
 
+// lagging is for the pump only, as the controller is.
 func (v *viewer) lagging() bool {
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	return len(v.inFlight) > 0 && time.Since(v.inFlight[0].at) > maxLag
+	return len(v.inFlight) > 0 && time.Since(v.inFlight[0].at) > v.ctl.Trip()+maxLag
 }
 
 func (v *viewer) write(ctx context.Context) error {
@@ -457,7 +459,11 @@ func (v *viewer) ack(seq uint32, backlog int) {
 	i := 0
 	for ; i < len(v.inFlight) && v.inFlight[i].seq <= seq; i++ {
 		v.acked += v.inFlight[i].bytes
-		v.delay = max(v.delay, now.Sub(v.inFlight[i].at))
+		took := now.Sub(v.inFlight[i].at)
+		v.delay = max(v.delay, took)
+		if v.least == 0 || took < v.least {
+			v.least = took
+		}
 	}
 	v.inFlight = v.inFlight[i:]
 	v.backlog = backlog
@@ -468,7 +474,7 @@ func (v *viewer) ack(seq uint32, backlog int) {
 func (v *viewer) sample() Sample {
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	s := Sample{Window: tick, AckedBytes: v.acked, Delay: v.delay, Backlog: v.backlog, Dropped: v.dropped}
+	s := Sample{Window: tick, AckedBytes: v.acked, Delay: v.delay, Least: v.least, Backlog: v.backlog, Dropped: v.dropped}
 	if len(v.inFlight) > 0 {
 		s.Delay = max(s.Delay, time.Since(v.inFlight[0].at))
 	}
@@ -476,7 +482,7 @@ func (v *viewer) sample() Sample {
 	for _, f := range v.inFlight {
 		s.SentBytes += f.bytes
 	}
-	v.acked, v.delay, v.dropped = 0, 0, 0
+	v.acked, v.delay, v.least, v.dropped = 0, 0, 0, 0
 	return s
 }
 

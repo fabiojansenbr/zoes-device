@@ -33,7 +33,7 @@ func (Backend) Requirements(ctx context.Context) []device.Requirement {
 }
 
 func adbVersion(ctx context.Context) string {
-	out, err := exec.CommandContext(ctx, "adb", "version").Output()
+	out, err := exec.CommandContext(ctx, tool("adb"), "version").Output()
 	if err != nil {
 		return ""
 	}
@@ -63,7 +63,7 @@ func scrcpyFound(ctx context.Context) string {
 	if err != nil {
 		return ""
 	}
-	out, err := exec.CommandContext(ctx, "scrcpy", "--version").Output()
+	out, err := exec.CommandContext(ctx, tool("scrcpy"), "--version").Output()
 	if err != nil {
 		return jar
 	}

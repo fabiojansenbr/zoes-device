@@ -1,6 +1,8 @@
 package android
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/mingo023/zoes-device/device"
@@ -67,5 +69,38 @@ func TestFollowingAVideoSessionTurnsTheScreen(t *testing.T) {
 	s.follow(540, 1212)
 	if got := s.Screen(); got != (device.Screen{Width: 1080, Height: 2424}) {
 		t.Fatalf("portrait: %+v", got)
+	}
+}
+
+func TestToolsOffAPathAreFoundWhereTheyreInstalled(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "scrcpy"), nil, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", "")
+	defer func(d []string) { toolDirs = d }(toolDirs)
+	toolDirs = []string{dir}
+	if got := tool("scrcpy"); got != filepath.Join(dir, "scrcpy") {
+		t.Fatalf("tool = %q", got)
+	}
+}
+
+func TestAVDsAreReadWithoutTheEmulatorsLogLines(t *testing.T) {
+	out := "INFO    | Storing crashdata in: /tmp/x\nPixel_8_API_36\nZoes_Pixel_9\n\n"
+	got := parseAVDs(out)
+	if len(got) != 2 || got[0] != "Pixel_8_API_36" || got[1] != "Zoes_Pixel_9" {
+		t.Fatalf("got %q", got)
+	}
+}
+
+func TestAnAVDsVersionComesFromItsSystemImage(t *testing.T) {
+	if got := androidVersion("image.sysdir.1=system-images/android-36/google_apis_playstore/arm64-v8a/\n"); got != "16" {
+		t.Errorf("36: %q", got)
+	}
+	if got := androidVersion("image.sysdir.1 = system-images/android-30/default/x86/\n"); got != "API 30" {
+		t.Errorf("30: %q", got)
+	}
+	if got := androidVersion("hw.lcd.width=1080\n"); got != "" {
+		t.Errorf("none: %q", got)
 	}
 }

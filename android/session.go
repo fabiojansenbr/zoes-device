@@ -250,7 +250,7 @@ func (s *session) startServer(ctx context.Context, o serverOptions) (*server, er
 	srv.port = strings.TrimSpace(string(out))
 
 	script := "CLASSPATH=" + s.remote + " app_process / com.genymobile.scrcpy.Server " + strings.Join(serverArgs(o), " ")
-	srv.cmd = exec.Command("adb", "-s", srv.serial, "shell", script)
+	srv.cmd = exec.Command(tool("adb"), "-s", srv.serial, "shell", script)
 	srv.cmd.Stdout, srv.cmd.Stderr = srv.output, srv.output
 	if err := srv.cmd.Start(); err != nil {
 		srv.removeForward()

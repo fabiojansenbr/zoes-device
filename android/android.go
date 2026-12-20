@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 
 	"github.com/mingo023/zoes-device/device"
@@ -25,8 +26,37 @@ type Backend struct{}
 
 func (Backend) Platform() device.Platform { return device.Android }
 
+// toolDirs are where adb and scrcpy are installed, for hosts launchd starts with a bare PATH.
+var toolDirs = []string{"/opt/homebrew/bin", "/usr/local/bin"}
+
+// tool is name's path: on PATH, else in an Android SDK or toolDirs, else name itself so running it says it's missing.
+func tool(name string) string {
+	if p, err := exec.LookPath(name); err == nil {
+		return p
+	}
+	dirs := toolDirs
+	if sub := map[string]string{"adb": "platform-tools", "emulator": "emulator"}[name]; sub != "" {
+		home, _ := os.UserHomeDir()
+		dirs = append([]string{filepath.Join(home, "Library/Android/sdk", sub)}, dirs...)
+		if sdk := os.Getenv("ANDROID_HOME"); sdk != "" {
+			dirs = append([]string{filepath.Join(sdk, sub)}, dirs...)
+		}
+	}
+	for _, d := range dirs {
+		if p := filepath.Join(d, name); isExec(p) {
+			return p
+		}
+	}
+	return name
+}
+
+func isExec(p string) bool {
+	fi, err := os.Stat(p)
+	return err == nil && !fi.IsDir() && fi.Mode()&0o111 != 0
+}
+
 func (Backend) Available(context.Context) error {
-	if _, err := exec.LookPath("adb"); err != nil {
+	if _, err := exec.LookPath(tool("adb")); err != nil {
 		return errors.New("adb isn't installed or isn't on PATH (install Android platform-tools)")
 	}
 	if _, err := serverJar(); err != nil {
@@ -44,7 +74,22 @@ func serverJar() (string, error) {
 	return "", fmt.Errorf("scrcpy %s server isn't installed (brew install scrcpy); looked in %s", serverVersion, strings.Join(serverJarPaths, ", "))
 }
 
+// List is the devices adb sees, then the emulators that could be started.
 func (b Backend) List(ctx context.Context) ([]device.Info, error) {
+	infos, err := b.listRunning(ctx)
+	if err != nil {
+		return nil, err
+	}
+	running := map[string]bool{}
+	for _, info := range infos {
+		if info.Kind == device.Emulator {
+			running[avdOf(info.Name)] = true
+		}
+	}
+	return append(infos, offlineAVDs(ctx, running)...), nil
+}
+
+func (b Backend) listRunning(ctx context.Context) ([]device.Info, error) {
 	out, err := adb(ctx, "devices", "-l")
 	if err != nil {
 		return nil, err
@@ -64,7 +109,14 @@ func (b Backend) List(ctx context.Context) ([]device.Info, error) {
 }
 
 func (b Backend) Open(ctx context.Context, id string) (device.Session, error) {
-	infos, err := b.List(ctx)
+	if avd, ok := strings.CutPrefix(id, avdPrefix); ok {
+		info, err := b.boot(ctx, avd)
+		if err != nil {
+			return nil, err
+		}
+		return openSession(ctx, info)
+	}
+	infos, err := b.listRunning(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -125,7 +177,7 @@ func deviceDetails(ctx context.Context, d listedDevice) (osVersion, name string)
 	}
 	osVersion = strings.TrimSpace(lines[0])
 	if avd := strings.TrimSpace(lines[2]); avd != "" {
-		return osVersion, avd
+		return osVersion, avdName(avd)
 	}
 	if model := strings.TrimSpace(lines[1]); model != "" {
 		name = model
@@ -134,7 +186,7 @@ func deviceDetails(ctx context.Context, d listedDevice) (osVersion, name string)
 }
 
 func adb(ctx context.Context, args ...string) ([]byte, error) {
-	cmd := exec.CommandContext(ctx, "adb", args...)
+	cmd := exec.CommandContext(ctx, tool("adb"), args...)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()

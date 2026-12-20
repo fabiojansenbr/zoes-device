@@ -49,7 +49,7 @@ func schema(props string, required ...string) string {
 
 func Tools(h *hub.Hub) []Tool {
 	t := &toolset{h: h}
-	return []Tool{
+	return append([]Tool{
 		{Name: "device_list", Description: "List the iOS simulators and Android emulators or phones this Mac can show, and which are running.",
 			Schema: `{"type":"object","additionalProperties":false,"properties":{}}`, Run: t.list},
 		{Name: "device_screenshot", Description: "See the device's screen now, as an image.", Schema: schema(""), Run: t.screenshot},
@@ -63,7 +63,7 @@ func Tools(h *hub.Hub) []Tool {
 		{Name: "device_type", Description: "Type text into the focused field. Tap the field first.", Schema: schema(`"text":{"type":"string","maxLength":2000}`, "text"), Run: t.typeText},
 		{Name: "device_press", Description: "Press a hardware button. back and app_switch are Android only.",
 			Schema: schema(`"button":{"type":"string","enum":["home","lock","volume_up","volume_down","back","app_switch"]}`, "button"), Run: t.press},
-	}
+	}, extraTools(t)...)
 }
 
 type toolset struct{ h *hub.Hub }

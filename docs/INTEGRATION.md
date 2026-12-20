@@ -22,13 +22,15 @@ ws.Sim = sim.Wrap(srv) // keeps Path() and the token check; serves http.StripPre
   exposes WebCodecs there: Safari in the iOS simulator decoded the stream over plain LAN http at 56 fps. Chromium
   doesn't, and there the page plays through Media Source Extensions instead (`mse.js`). Not run inside the Zoes
   iOS app itself yet.
-- The page ignores the app's `?theme=` and `?close=1` for now.
+- `?theme=light|dark` and `?close` work as on serve-sim's page. With no devices the page shows what each backend
+  needs (`api/setup`) and posts `sim.ask`, `sim.appstore` and `sim.close` to `window.ipc`.
+- Rotating an iOS simulator isn't supported yet: idb turns the simulator but its video and touches stay portrait.
 - Tools and binaries come from the login shell's PATH; `ios.Backend.Companion` and `android.Backend` fall back to
   Homebrew's paths. pocketd would pass `d.LoginEnv` the same way `sim.New` does today (not built yet).
 
 ## Agent tools (MCP)
 
-`tools.Tools(h)` returns plain `{Name, Description, Schema, Run}` values, which map onto pocketd's `mcp.Tool` one to one:
+`tools.Tools(h)` (10 tools) returns plain `{Name, Description, Schema, Run}` values, which map onto pocketd's `mcp.Tool` one to one:
 
 ```go
 for _, t := range tools.Tools(h) {

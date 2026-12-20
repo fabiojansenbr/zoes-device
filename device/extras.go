@@ -55,6 +55,25 @@ type Option struct {
 	Label string `json:"label"`
 }
 
+// Allowed says whether value is one the setting named key lists. Callers check it before SetSetting, since
+// backends pass values on to device tools.
+func Allowed(list []Setting, key, value string) bool {
+	for _, st := range list {
+		if st.Key != key {
+			continue
+		}
+		if st.Kind == Toggle {
+			return value == "on" || value == "off"
+		}
+		for _, o := range st.Options {
+			if o.Value == value {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // Settings reads and changes device-wide settings.
 type Settings interface {
 	// Settings lists what this device can change, in the order to show them.

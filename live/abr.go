@@ -42,6 +42,9 @@ const (
 	congestedQueue = 8
 	settle         = time.Second
 	probeAfter     = 4 * time.Second
+	// Until the link first congests, the rate doubles after a short clear spell, so a low start, picked so slow
+	// links don't open frozen, reaches a fast link's ceiling in seconds instead of half a minute.
+	slowStartAfter = 500 * time.Millisecond
 	// A rate that failed isn't probed again for a while, so the controller doesn't oscillate around it.
 	failedFor = 20 * time.Second
 )
@@ -51,6 +54,7 @@ const (
 type Controller struct {
 	lim        Limits
 	bitrate    int
+	congested  bool
 	clearSince time.Time
 	holdUntil  time.Time
 	failed     int
@@ -74,6 +78,7 @@ func (c *Controller) Update(now time.Time, s Sample) int {
 			delivered := int(float64(s.AckedBytes*8) / s.Window.Seconds() * 0.85)
 			next = min(next, delivered)
 		}
+		c.congested = true
 		c.failed, c.failedTill = c.bitrate, now.Add(failedFor)
 		c.bitrate = max(c.lim.Min, next)
 		c.holdUntil = now.Add(settle)
@@ -84,10 +89,14 @@ func (c *Controller) Update(now time.Time, s Sample) int {
 		c.clearSince = now
 		return c.bitrate
 	}
-	if now.Sub(c.clearSince) < probeAfter {
+	after, step := probeAfter, 1.3
+	if !c.congested {
+		after, step = slowStartAfter, 2
+	}
+	if now.Sub(c.clearSince) < after {
 		return c.bitrate
 	}
-	target := int(float64(c.bitrate) * 1.3)
+	target := int(float64(c.bitrate) * step)
 	if now.Before(c.failedTill) {
 		target = min(target, int(float64(c.failed)*0.9))
 	}

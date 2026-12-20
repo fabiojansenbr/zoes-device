@@ -39,6 +39,8 @@ type session struct {
 
 	controlMu sync.Mutex
 	control   *server
+
+	mods modifiers
 }
 
 func openSession(ctx context.Context, info device.Info) (device.Session, error) {

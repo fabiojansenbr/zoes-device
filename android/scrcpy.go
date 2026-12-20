@@ -81,14 +81,7 @@ func pixel(frac float64, size int) int {
 
 // encodePress builds a key down followed by a key up.
 func encodePress(code uint32) []byte {
-	var b []byte
-	for _, action := range []byte{actionDown, actionUp} {
-		b = append(b, typeInjectKeycode, action)
-		b = binary.BigEndian.AppendUint32(b, code)
-		b = binary.BigEndian.AppendUint32(b, 0) // repeat
-		b = binary.BigEndian.AppendUint32(b, 0) // meta state
-	}
-	return b
+	return append(encodeKey(code, true, 0), encodeKey(code, false, 0)...)
 }
 
 func encodeText(text string) []byte {

@@ -44,7 +44,7 @@ func (b *Backend) companion() (string, error) {
 
 func (b *Backend) Available(ctx context.Context) error {
 	if _, err := exec.LookPath("xcrun"); err != nil {
-		return errors.New("Xcode isn't installed")
+		return errors.New("xcrun isn't installed: install Xcode")
 	}
 	_, err := b.companion()
 	return err

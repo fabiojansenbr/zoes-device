@@ -297,6 +297,7 @@ func (s *session) Screenshot(ctx context.Context) ([]byte, error) {
 }
 
 type axElement struct {
+	PID     int    `json:"pid"`
 	Type    string `json:"type"`
 	Label   string `json:"AXLabel"`
 	ID      string `json:"AXUniqueId"`
@@ -315,10 +316,18 @@ func (s *session) UI(ctx context.Context) ([]device.Element, error) {
 	return flatten([]byte(r.GetJson()), s.pw, s.ph)
 }
 
-func flatten(b []byte, pw, ph float64) ([]device.Element, error) {
+func parseAX(b []byte) ([]axElement, error) {
 	var els []axElement
 	if err := json.Unmarshal(b, &els); err != nil {
 		return nil, fmt.Errorf("unreadable accessibility tree: %w", err)
+	}
+	return els, nil
+}
+
+func flatten(b []byte, pw, ph float64) ([]device.Element, error) {
+	els, err := parseAX(b)
+	if err != nil {
+		return nil, err
 	}
 	out := make([]device.Element, 0, len(els))
 	for _, e := range els {

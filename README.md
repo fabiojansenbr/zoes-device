@@ -25,7 +25,19 @@ go run ./cmd/zoes-device devices          # JSON list
 
 Add `?device=<id>` to the page's address to open one device.
 
-MCP tools: `device_list`, `device_screenshot`, `device_ui`, `device_tap`, `device_swipe`, `device_type`, `device_press`.
+MCP tools: `device_list`, `device_screenshot`, `device_ui`, `device_tap`, `device_swipe`, `device_type`, `device_press`,
+`device_app`, `device_settings`, `device_rotate`.
+
+## As a library
+
+```go
+h := hub.New(&ios.Backend{Dir: "/tmp/zoes-device"}, &android.Backend{})
+http.Handle("/device/", http.StripPrefix("/device", server.New(h, server.Options{})))
+for _, t := range tools.Tools(h) { /* register t.Name, t.Schema, t.Run with your MCP server */ }
+```
+
+A backend implements `device.Backend`; its sessions may also implement `device.Apps`, `device.Settings`,
+`device.Rotator` and `device.Keyboard`, and the page and tools show only what a session has.
 
 ## Layout
 
@@ -44,8 +56,26 @@ How it plugs into Zoes: [docs/INTEGRATION.md](docs/INTEGRATION.md). Numbers: [do
 ## Wire protocol
 
 Server → page, binary: `[flags][seq u32 BE][AVCC access unit]`, flags bit 0 = key frame.
-Server → page, text: `device` (info, screen), `config` (codec string, base64 avcC, bitrate, scale), `stats`, `error`.
-Page → server, text: `ack {seq, backlog}` every 100ms, `touch {phase, x, y}` with x and y as 0–1 fractions, `press {button}`, `type {text}`, `key` (asks for a fresh key frame).
+Server → page, text: `device` (info, screen, features), `config` (codec string, base64 avcC, bitrate, scale), `stats`, `error`.
+Page → server, text: `ack {seq, backlog}` every 100ms, `touch {phase, x, y}` with x and y as 0–1 fractions,
+`press {button}`, `type {text}`, `key {code, down}` with a DOM `KeyboardEvent.code`, `rotate {orientation}`,
+`keyframe`, `pause` and `resume` (a hidden page stops the encoder).
+
+`?bitrate=<bps>` on the stream's address picks the starting rate; the page passes the last rate it settled at, so a
+slow link doesn't open frozen. Until the link first congests the rate doubles every half second.
+
+| HTTP | |
+|---|---|
+| `GET api/devices` | Devices and problems per platform |
+| `GET api/setup` | What each backend needs, and what is installed |
+| `GET api/devices/{id}/stream` | WebSocket above |
+| `GET`, `POST api/devices/{id}/screenshot` | PNG; POST saves it |
+| `GET api/devices/{id}/ui` | Accessibility elements |
+| `POST api/devices/{id}/input` | One input message as JSON |
+| `GET api/devices/{id}/app` | Server-sent events, the app in front |
+| `GET api/devices/{id}/apps/{app}/icon` | PNG |
+| `GET api/devices/{id}/usage?app=&pid=` | `{cpu, memMB}` |
+| `GET`, `POST api/devices/{id}/settings` | `{settings, values}`; POST `{key, value}` |
 
 ## Tests
 
@@ -54,3 +84,7 @@ go test ./...
 ZOES_DEVICE_IOS=<udid> go test ./ios -run Simulator -v    # against a simulator
 ZOES_DEVICE_ANDROID=1 go test ./android -v                # against adb's first device
 ```
+
+## License
+
+MIT. Third-party parts: [NOTICE](NOTICE).

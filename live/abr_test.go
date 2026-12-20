@@ -94,3 +94,29 @@ func TestOvershootEasesOffOnceTheEncoderMeetsItsTarget(t *testing.T) {
 		t.Fatalf("overshoot %.2f, want 1.5", o)
 	}
 }
+
+func TestASlowStartReachesAFastLinksCeilingInSeconds(t *testing.T) {
+	c := NewController(Limits{Min: 500_000, Start: 1_000_000, Max: 10_000_000})
+	now := time.Unix(0, 0)
+	for i := 0; i < 16; i++ {
+		now = now.Add(500 * time.Millisecond)
+		c.Update(now, Sample{Window: 500 * time.Millisecond, AckedBytes: 100_000, Delay: 20 * time.Millisecond})
+	}
+	if c.Bitrate() != 10_000_000 {
+		t.Fatalf("got %d after 8s", c.Bitrate())
+	}
+}
+
+func TestOnceTheLinkCongestsTheRateClimbsSlowly(t *testing.T) {
+	c := NewController(Limits{Min: 500_000, Start: 1_000_000, Max: 10_000_000})
+	now := time.Unix(0, 0)
+	c.Update(now, Sample{Window: time.Second, Delay: time.Second})
+	start := c.Bitrate()
+	for i := 0; i < 16; i++ {
+		now = now.Add(500 * time.Millisecond)
+		c.Update(now, Sample{Window: 500 * time.Millisecond, AckedBytes: 100_000, Delay: 20 * time.Millisecond})
+	}
+	if c.Bitrate() > start*2 {
+		t.Fatalf("got %d from %d after 8s", c.Bitrate(), start)
+	}
+}

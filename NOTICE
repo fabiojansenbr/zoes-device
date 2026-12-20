@@ -1,0 +1,11 @@
+zoes-device includes code from these projects.
+
+idb (proto/idb.proto, internal/idbpb)
+Copyright (c) Meta Platforms, Inc. and affiliates.
+https://github.com/facebook/idb, MIT License.
+
+sim-ax-settings (ios/axsettings/sim-ax-settings.m)
+Vendored from serve-sim 0.1.50 by Evan Bacon,
+https://github.com/EvanBacon/serve-sim (packages/serve-sim/Sources/SimAXSettings/sim-ax-settings.m).
+Licensed under the Apache License, Version 2.0; a copy is in ios/axsettings/LICENSE.
+No modifications to the code; a notice header was added to the file.

@@ -117,7 +117,7 @@ func (s *Server) setSetting(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.withSettings(w, r, func(st device.Settings) {
-		if !valid(st.Settings(), body.Key, body.Value) {
+		if !device.Allowed(st.Settings(), body.Key, body.Value) {
 			reply(w, http.StatusBadRequest, fmt.Errorf("%w: no setting %q with value %q", errBadRequest, body.Key, body.Value))
 			return
 		}
@@ -127,22 +127,4 @@ func (s *Server) setSetting(w http.ResponseWriter, r *http.Request) {
 		}
 		reply(w, http.StatusOK, map[string]bool{"ok": true})
 	})
-}
-
-// valid keeps a request to the values a setting lists, since backends pass them on to device tools.
-func valid(list []device.Setting, key, value string) bool {
-	for _, st := range list {
-		if st.Key != key {
-			continue
-		}
-		if st.Kind == device.Toggle {
-			return value == "on" || value == "off"
-		}
-		for _, o := range st.Options {
-			if o.Value == value {
-				return true
-			}
-		}
-	}
-	return false
 }

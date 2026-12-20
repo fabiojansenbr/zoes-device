@@ -1,0 +1,408 @@
+// Package live streams one device to one viewer, picking the bitrate and picture size the viewer's link can carry.
+package live
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/binary"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"sync"
+	"time"
+
+	"github.com/mingo023/zoes-device/device"
+	"github.com/mingo023/zoes-device/internal/h264"
+)
+
+// Conn is the viewer's end: binary messages carry frames, text messages carry JSON both ways.
+type Conn interface {
+	WriteBinary(ctx context.Context, b []byte) error
+	WriteText(ctx context.Context, b []byte) error
+	// ReadText blocks for the viewer's next message.
+	ReadText(ctx context.Context) ([]byte, error)
+}
+
+// Frame messages are [flags][seq uint32 BE][AVCC]; flags bit 0 marks a key frame.
+const (
+	flagKey    = 1
+	headerSize = 5
+)
+
+const (
+	tick       = 500 * time.Millisecond
+	keyEvery   = 2 * time.Second
+	queueCap   = 90
+	switchStep = 0.15
+	// maxLag is how far behind the viewer may fall before the server drops frames to catch up.
+	maxLag = 600 * time.Millisecond
+)
+
+// ClientMessage is what a viewer sends.
+type ClientMessage struct {
+	Type string `json:"type"`
+	// ack: the newest frame received and the decoder's queue.
+	Seq     uint32 `json:"seq,omitempty"`
+	Backlog int    `json:"backlog,omitempty"`
+	// touch
+	Phase string  `json:"phase,omitempty"`
+	X     float64 `json:"x,omitempty"`
+	Y     float64 `json:"y,omitempty"`
+	// press
+	Button string `json:"button,omitempty"`
+	// type
+	Text string `json:"text,omitempty"`
+	// "key" asks for a fresh key frame, after the viewer's decoder failed or fell behind.
+}
+
+type configMessage struct {
+	Type        string  `json:"type"`
+	Codec       string  `json:"codec"`
+	Description string  `json:"description"`
+	Bitrate     int     `json:"bitrate"`
+	Scale       float64 `json:"scale"`
+}
+
+type statsMessage struct {
+	Type    string  `json:"type"`
+	Bitrate int     `json:"bitrate"`
+	Scale   float64 `json:"scale"`
+	FPS     float64 `json:"fps"`
+	DelayMS int64   `json:"delayMs"`
+	Dropped int     `json:"dropped"`
+}
+
+type errorMessage struct {
+	Type    string `json:"type"`
+	Message string `json:"message"`
+}
+
+type sent struct {
+	seq   uint32
+	at    time.Time
+	bytes int
+}
+
+type viewer struct {
+	sess device.Session
+	conn Conn
+	ctl  *Controller
+	lim  Limits
+	log  *slog.Logger
+
+	queue chan []byte
+	// wantKey asks for a fresh stream, so a viewer resumes on a key frame.
+	wantKey chan struct{}
+	// recovering is set by a dropped frame until the viewer has caught up and a key frame was asked for; pump only.
+	recovering bool
+	// produced is what the current stream sent since the last tick, and overshoot how far that runs over what it
+	// was asked for; pump only.
+	produced  int
+	overshoot float64
+
+	mu       sync.Mutex
+	inFlight []sent
+	acked    int
+	delay    time.Duration
+	backlog  int
+	dropped  int
+	frames   int
+	seq      uint32
+}
+
+// Run streams sess to conn until ctx ends or the viewer goes away.
+func Run(ctx context.Context, sess device.Session, conn Conn, lim Limits, log *slog.Logger) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	if lim.Pixels == 0 {
+		s := sess.Screen()
+		lim.Pixels = s.Width * s.Height
+	}
+	v := &viewer{sess: sess, conn: conn, ctl: NewController(lim), lim: lim, log: log,
+		queue: make(chan []byte, queueCap), wantKey: make(chan struct{}, 1), overshoot: 1}
+	errs := make(chan error, 3)
+	go func() { errs <- v.read(ctx) }()
+	go func() { errs <- v.write(ctx) }()
+	go func() { errs <- v.pump(ctx) }()
+	err := <-errs
+	cancel()
+	return err
+}
+
+// options asks the encoder for less than the link carries by as much as it has been running over.
+func (v *viewer) options(bitrate int) device.StreamOptions {
+	ask := int(float64(bitrate) / v.overshoot)
+	return device.StreamOptions{Bitrate: ask, Scale: Fit(ask, v.lim.Pixels, v.lim.FPS), FPS: v.lim.FPS, KeyInterval: keyEvery}
+}
+
+// pump moves frames from the device to the queue. A new bitrate opens a second stream, and the viewer moves to it
+// on its first key frame, so a change never shows a gap.
+func (v *viewer) pump(ctx context.Context) error {
+	opts := v.options(v.ctl.Bitrate())
+	cur, err := v.sess.OpenStream(ctx, opts)
+	if err != nil {
+		v.sendError(ctx, err)
+		return err
+	}
+	defer func() { cur.Close() }()
+	var next device.Stream
+	var nextOpts device.StreamOptions
+	defer func() {
+		if next != nil {
+			next.Close()
+		}
+	}()
+	var params *h264.Params
+	var keyed bool
+	// A stream's first second carries its key frame and the encoder settling, so it says little about its rate.
+	since := time.Now()
+	t := time.NewTicker(tick)
+	defer t.Stop()
+	start := func(o device.StreamOptions) {
+		if next != nil {
+			next.Close()
+		}
+		s, err := v.sess.OpenStream(ctx, o)
+		if err != nil {
+			v.log.Warn("couldn't open a stream", "bitrate", o.Bitrate, "err", err)
+			next = nil
+			return
+		}
+		next, nextOpts = s, o
+	}
+	var nextFrames <-chan device.Frame
+	for {
+		nextFrames = nil
+		if next != nil {
+			nextFrames = next.Frames()
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-t.C:
+			if time.Since(since) > time.Second {
+				v.overshoot = Overshoot(v.overshoot, float64(v.produced*8)/tick.Seconds(), opts.Bitrate)
+			}
+			v.produced = 0
+			s := v.sample()
+			b := v.ctl.Update(time.Now(), s)
+			if next == nil && changed(opts, v.options(b)) {
+				start(v.options(b))
+			}
+			v.sendStats(opts, s)
+		case <-v.wantKey:
+			if next == nil {
+				start(v.options(v.ctl.Bitrate()))
+			}
+		case f, ok := <-nextFrames:
+			if !ok {
+				v.log.Warn("the new stream ended before its first key frame", "err", next.Err())
+				next = nil
+				continue
+			}
+			if !f.Key {
+				continue
+			}
+			cur.Close()
+			cur, opts, next = next, nextOpts, nil
+			keyed = false
+			since, v.produced = time.Now(), 0
+			if err := v.forward(ctx, f, opts, &params, &keyed); err != nil {
+				return err
+			}
+		case f, ok := <-cur.Frames():
+			if !ok {
+				err := cur.Err()
+				if err == nil {
+					err = errors.New("the device stopped streaming")
+				}
+				if next != nil {
+					cur, opts, next = next, nextOpts, nil
+					keyed = false
+					since, v.produced = time.Now(), 0
+					continue
+				}
+				v.sendError(ctx, err)
+				return err
+			}
+			v.produced += len(f.Data)
+			if err := v.forward(ctx, f, opts, &params, &keyed); err != nil {
+				return err
+			}
+		}
+	}
+}
+
+func changed(a, b device.StreamOptions) bool {
+	d := float64(b.Bitrate-a.Bitrate) / float64(a.Bitrate)
+	return a.Scale != b.Scale || d > switchStep || d < -switchStep
+}
+
+// forward converts a frame and queues it. Until a stream's first key frame nothing is shown, and a full queue
+// drops frames until the next key frame rather than letting the viewer fall further behind.
+func (v *viewer) forward(ctx context.Context, f device.Frame, opts device.StreamOptions, params **h264.Params, keyed *bool) error {
+	u := h264.Convert(f.Data)
+	if !u.Key && !*keyed {
+		// Once the link catches up after drops, ask for one key frame: Android's encoder may not make another for
+		// many seconds. Asking per dropped frame instead turns every frame into a key frame on a slow link.
+		if v.recovering && !v.lagging() {
+			v.recovering = false
+			select {
+			case v.wantKey <- struct{}{}:
+			default:
+			}
+		}
+		return nil
+	}
+	if u.Key {
+		if u.Params == nil {
+			return nil
+		}
+		if !u.Params.Equal(*params) {
+			*params = u.Params
+			msg, _ := json.Marshal(configMessage{Type: "config", Codec: u.Params.Codec(),
+				Description: base64.StdEncoding.EncodeToString(u.Params.Record()), Bitrate: opts.Bitrate, Scale: opts.Scale})
+			// The config goes on the frame queue so it reaches the viewer just ahead of the key frame it belongs to.
+			if !v.enqueue(append([]byte{0xff}, msg...)) {
+				return nil
+			}
+		}
+		*keyed = true
+	}
+	v.mu.Lock()
+	v.seq++
+	seq := v.seq
+	v.mu.Unlock()
+	b := make([]byte, headerSize, headerSize+len(u.AVCC))
+	if u.Key {
+		b[0] = flagKey
+	}
+	binary.BigEndian.PutUint32(b[1:], seq)
+	b = append(b, u.AVCC...)
+	if (!u.Key && v.lagging()) || !v.enqueue(b) {
+		*keyed = false
+		v.recovering = true
+		v.mu.Lock()
+		v.dropped++
+		v.mu.Unlock()
+	}
+	return nil
+}
+
+// enqueue returns false when the queue is full.
+func (v *viewer) enqueue(b []byte) bool {
+	select {
+	case v.queue <- b:
+		return true
+	default:
+		return false
+	}
+}
+
+func (v *viewer) lagging() bool {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return len(v.inFlight) > 0 && time.Since(v.inFlight[0].at) > maxLag
+}
+
+func (v *viewer) write(ctx context.Context) error {
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case b := <-v.queue:
+			if b[0] == 0xff {
+				if err := v.conn.WriteText(ctx, b[1:]); err != nil {
+					return err
+				}
+				continue
+			}
+			v.mu.Lock()
+			v.inFlight = append(v.inFlight, sent{seq: binary.BigEndian.Uint32(b[1:]), at: time.Now(), bytes: len(b)})
+			v.frames++
+			v.mu.Unlock()
+			if err := v.conn.WriteBinary(ctx, b); err != nil {
+				return err
+			}
+		}
+	}
+}
+
+func (v *viewer) read(ctx context.Context) error {
+	for {
+		b, err := v.conn.ReadText(ctx)
+		if err != nil {
+			return err
+		}
+		var m ClientMessage
+		if json.Unmarshal(b, &m) != nil {
+			continue
+		}
+		switch m.Type {
+		case "ack":
+			v.ack(m.Seq, m.Backlog)
+		case "touch":
+			phase, ok := map[string]device.Phase{"down": device.Down, "move": device.Move, "up": device.Up}[m.Phase]
+			if ok {
+				v.input(ctx, func() error { return v.sess.Touch(ctx, device.Touch{Phase: phase, X: clamp(m.X), Y: clamp(m.Y)}) })
+			}
+		case "press":
+			v.input(ctx, func() error { return v.sess.Press(ctx, device.Button(m.Button)) })
+		case "type":
+			v.input(ctx, func() error { return v.sess.Type(ctx, m.Text) })
+		case "key":
+			select {
+			case v.wantKey <- struct{}{}:
+			default:
+			}
+		}
+	}
+}
+
+func (v *viewer) input(ctx context.Context, do func() error) {
+	if err := do(); err != nil {
+		v.sendError(ctx, err)
+	}
+}
+
+func clamp(f float64) float64 { return min(1, max(0, f)) }
+
+func (v *viewer) ack(seq uint32, backlog int) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	now := time.Now()
+	i := 0
+	for ; i < len(v.inFlight) && v.inFlight[i].seq <= seq; i++ {
+		v.acked += v.inFlight[i].bytes
+		v.delay = max(v.delay, now.Sub(v.inFlight[i].at))
+	}
+	v.inFlight = v.inFlight[i:]
+	v.backlog = backlog
+}
+
+// sample takes the window since the last one. Frames still unacknowledged count by their age, so a link that went
+// silent reads as congested without waiting for an ack.
+func (v *viewer) sample() Sample {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	s := Sample{Window: tick, AckedBytes: v.acked, Delay: v.delay, Backlog: v.backlog, Dropped: v.dropped}
+	if len(v.inFlight) > 0 {
+		s.Delay = max(s.Delay, time.Since(v.inFlight[0].at))
+	}
+	v.acked, v.delay, v.dropped = 0, 0, 0
+	return s
+}
+
+func (v *viewer) sendStats(opts device.StreamOptions, s Sample) {
+	v.mu.Lock()
+	fps := float64(v.frames) / tick.Seconds()
+	v.frames = 0
+	v.mu.Unlock()
+	b, _ := json.Marshal(statsMessage{Type: "stats", Bitrate: opts.Bitrate, Scale: opts.Scale, FPS: fps, DelayMS: s.Delay.Milliseconds(), Dropped: s.Dropped})
+	v.enqueue(append([]byte{0xff}, b...))
+}
+
+func (v *viewer) sendError(ctx context.Context, err error) {
+	b, _ := json.Marshal(errorMessage{Type: "error", Message: err.Error()})
+	v.conn.WriteText(ctx, b)
+}

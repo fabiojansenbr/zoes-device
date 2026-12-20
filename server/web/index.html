@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<meta name="color-scheme" content="light dark">
+<title>Device</title>
+<style>
+:root{--bg:#f4f4f6;--bar:#fff;--text:#1d1d1f;--sub:#6e6e73;--line:rgba(0,0,0,.1);--btn:rgba(0,0,0,.05);--accent:#0a84ff}
+@media (prefers-color-scheme:dark){:root{--bg:#161618;--bar:#202023;--text:#f5f5f7;--sub:#98989d;--line:rgba(255,255,255,.1);--btn:rgba(255,255,255,.07)}}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--text);font:13px/1.4 -apple-system,BlinkMacSystemFont,system-ui,sans-serif;-webkit-user-select:none;user-select:none}
+body{display:flex;flex-direction:column}
+.bar{display:flex;align-items:center;gap:4px;padding:6px 8px;background:var(--bar);border-bottom:1px solid var(--line);flex:none}
+select,button{font:inherit;color:inherit;background:var(--btn);border:0;border-radius:7px;height:28px;padding:0 9px;cursor:pointer}
+button{flex:none;min-width:28px;padding:0 6px}
+button:hover{filter:brightness(1.15)}
+button[hidden]{display:none}
+select{min-width:0;flex:0 1 auto;text-overflow:ellipsis}
+.grow{flex:1}
+.stage{flex:1;min-height:0;display:flex;align-items:center;justify-content:center;padding:12px;position:relative}
+canvas,video{display:block;max-width:100%;max-height:100%;border-radius:22px;background:#000;touch-action:none;outline:none;cursor:pointer}
+.msg{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;text-align:center;padding:24px;color:var(--sub);pointer-events:none}
+.stats{position:absolute;left:14px;top:14px;font:11px/1.4 ui-monospace,Menlo,monospace;background:rgba(0,0,0,.6);color:#fff;padding:6px 8px;border-radius:7px;white-space:pre;pointer-events:none}
+</style>
+</head>
+<body>
+<div class="bar">
+  <select data-pick aria-label="Device"></select>
+  <span class="grow"></span>
+  <button data-press="back" data-android hidden title="Back">◁</button>
+  <button data-press="home" title="Home">○</button>
+  <button data-press="app_switch" data-android hidden title="Recent apps">▢</button>
+  <button data-press="volume_down" title="Volume down">−</button>
+  <button data-press="volume_up" title="Volume up">+</button>
+  <button data-press="lock" title="Lock">⏻</button>
+  <button data-shot title="Screenshot">⧉</button>
+  <button data-stats title="Stream stats">ⓘ</button>
+</div>
+<div class="stage">
+  <canvas data-screen tabindex="0" width="390" height="844"></canvas>
+  <div class="msg" data-msg>Loading devices…</div>
+  <div class="stats" data-statsbox hidden></div>
+</div>
+<script src="mse.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

@@ -365,7 +365,24 @@ func (v *viewer) write(ctx context.Context) error {
 	}
 }
 
+// read takes the viewer's messages. Input goes to the device in order on its own, since some takes seconds, such as
+// turning an Android device, and acks held behind it would read as a congested link.
 func (v *viewer) read(ctx context.Context) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	inputs := make(chan ClientMessage, 256)
+	go func() {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case m := <-inputs:
+				if err := Input(ctx, v.sess, m); err != nil && ctx.Err() == nil {
+					v.sendError(ctx, err)
+				}
+			}
+		}
+	}()
 	for {
 		b, err := v.conn.ReadText(ctx)
 		if err != nil {
@@ -390,8 +407,10 @@ func (v *viewer) read(ctx context.Context) error {
 			}
 			v.pause <- m.Type == "pause"
 		default:
-			if err := Input(ctx, v.sess, m); err != nil {
-				v.sendError(ctx, err)
+			select {
+			case inputs <- m:
+			case <-ctx.Done():
+				return ctx.Err()
 			}
 		}
 	}
@@ -452,6 +471,10 @@ func (v *viewer) sample() Sample {
 	s := Sample{Window: tick, AckedBytes: v.acked, Delay: v.delay, Backlog: v.backlog, Dropped: v.dropped}
 	if len(v.inFlight) > 0 {
 		s.Delay = max(s.Delay, time.Since(v.inFlight[0].at))
+	}
+	s.SentBytes = s.AckedBytes
+	for _, f := range v.inFlight {
+		s.SentBytes += f.bytes
 	}
 	v.acked, v.delay, v.dropped = 0, 0, 0
 	return s

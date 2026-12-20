@@ -29,6 +29,8 @@ type Sample struct {
 	Window time.Duration
 	// AckedBytes is what the client confirmed receiving in the window.
 	AckedBytes int
+	// SentBytes is AckedBytes and what was still on its way as the window ended.
+	SentBytes int
 	// Delay is the longest a frame took from being sent to being acknowledged.
 	Delay time.Duration
 	// Backlog is the client's decode queue.
@@ -74,7 +76,9 @@ func (c *Controller) Update(now time.Time, s Sample) int {
 	}
 	if s.Delay > congestedDelay || s.Backlog > congestedQueue || s.Dropped > 0 {
 		next := int(float64(c.bitrate) * 0.7)
-		if s.Window > 0 && s.AckedBytes > 0 {
+		// A screen that was nearly still sent too little to show what the link carries.
+		busy := float64(s.SentBytes*8) >= float64(c.bitrate)/2*s.Window.Seconds()
+		if s.Window > 0 && s.AckedBytes > 0 && busy {
 			delivered := int(float64(s.AckedBytes*8) / s.Window.Seconds() * 0.85)
 			next = min(next, delivered)
 		}

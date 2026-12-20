@@ -20,9 +20,17 @@ func TestFitKeepsTheFullPictureAtHighRatesAndShrinksItAtLowOnes(t *testing.T) {
 
 func TestAQueuedLinkDropsTheRateToWhatItDelivered(t *testing.T) {
 	c := NewController(lim)
-	got := c.Update(time.Unix(0, 0), Sample{Window: time.Second, AckedBytes: 250_000, Delay: 600 * time.Millisecond})
+	got := c.Update(time.Unix(0, 0), Sample{Window: time.Second, AckedBytes: 250_000, SentBytes: 500_000, Delay: 600 * time.Millisecond})
 	if got != 1_700_000 {
 		t.Fatalf("got %d, want 85%% of the 2 Mbps delivered", got)
+	}
+}
+
+func TestADelayOnAStillScreenSaysNothingOfWhatTheLinkCarries(t *testing.T) {
+	c := NewController(lim)
+	got := c.Update(time.Unix(0, 0), Sample{Window: time.Second, AckedBytes: 3_000, SentBytes: 9_000, Delay: 600 * time.Millisecond})
+	if got != 2_800_000 {
+		t.Fatalf("got %d, want one step down from 4 Mbps, not the 24 kbps the screen sent", got)
 	}
 }
 
@@ -53,7 +61,7 @@ func TestAClearLinkClimbsToTheCeiling(t *testing.T) {
 func TestARateThatFailedIsNotProbedAgainSoon(t *testing.T) {
 	c := NewController(lim)
 	now := time.Unix(0, 0)
-	c.Update(now, Sample{Window: time.Second, AckedBytes: 375_000, Delay: time.Second})
+	c.Update(now, Sample{Window: time.Second, AckedBytes: 375_000, SentBytes: 500_000, Delay: time.Second})
 	after := c.Bitrate()
 	for i := 0; i < 30; i++ {
 		now = now.Add(500 * time.Millisecond)
@@ -67,7 +75,7 @@ func TestARateThatFailedIsNotProbedAgainSoon(t *testing.T) {
 func TestNothingChangesWhileANewRateSettles(t *testing.T) {
 	c := NewController(lim)
 	now := time.Unix(0, 0)
-	first := c.Update(now, Sample{Window: time.Second, AckedBytes: 250_000, Delay: time.Second})
+	first := c.Update(now, Sample{Window: time.Second, AckedBytes: 250_000, SentBytes: 500_000, Delay: time.Second})
 	if got := c.Update(now.Add(500*time.Millisecond), Sample{Window: time.Second, AckedBytes: 1000, Delay: time.Second}); got != first {
 		t.Fatalf("changed again to %d before settling", got)
 	}

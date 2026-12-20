@@ -11,7 +11,7 @@ if (useMse && MsePlayer.supported()) {
   canvas.replaceWith(video);
   surface = video;
   player = new MsePlayer(video);
-  player.onerror = () => { keyed = false; send({ type: 'key' }); };
+  player.onerror = () => { keyed = false; send({ type: 'keyframe' }); };
   const count = () => { shown++; say(''); video.requestVideoFrameCallback(count); };
   if (video.requestVideoFrameCallback) video.requestVideoFrameCallback(count);
   else video.addEventListener('timeupdate', () => say(''));
@@ -95,7 +95,7 @@ function configure(m) {
   if (!decoder || decoder.state === 'closed') {
     decoder = new VideoDecoder({
       output: draw,
-      error: () => { decoder = null; keyed = false; send({ type: 'key' }); },
+      error: () => { decoder = null; keyed = false; send({ type: 'keyframe' }); },
     });
   }
   decoder.configure({ codec: m.codec, description, optimizeForLatency: true, hardwareAcceleration: 'prefer-hardware' });
@@ -113,7 +113,7 @@ function onFrame(buf) {
   lastSeq = new DataView(buf).getUint32(1);
   if (player) {
     if (!key && !keyed) return;
-    if (player.backlog > 30) { player.drop(); keyed = false; send({ type: 'key' }); return; }
+    if (player.backlog > 30) { player.drop(); keyed = false; send({ type: 'keyframe' }); return; }
     keyed = true;
     player.push(b.subarray(5), key);
     return;
@@ -121,7 +121,7 @@ function onFrame(buf) {
   if (!decoder || decoder.state !== 'configured') return;
   if (!key && !keyed) return;
   // A decoder this far behind won't catch up on its own; start again from a fresh key frame.
-  if (decoder.decodeQueueSize > 30) { decoder.reset(); keyed = false; send({ type: 'key' }); return; }
+  if (decoder.decodeQueueSize > 30) { decoder.reset(); keyed = false; send({ type: 'keyframe' }); return; }
   keyed = true;
   decoder.decode(new EncodedVideoChunk({ type: key ? 'key' : 'delta', timestamp: lastSeq * 16667, data: b.subarray(5) }));
 }

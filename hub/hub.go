@@ -84,6 +84,17 @@ func (h *Hub) List(ctx context.Context) ([]device.Info, []Problem) {
 	return list, problems
 }
 
+// Requirements lists what each backend that can say needs on this machine.
+func (h *Hub) Requirements(ctx context.Context) map[device.Platform][]device.Requirement {
+	out := map[device.Platform][]device.Requirement{}
+	for _, b := range h.backends {
+		if c, ok := b.(device.Checker); ok {
+			out[b.Platform()] = c.Requirements(ctx)
+		}
+	}
+	return out
+}
+
 // Acquire opens id, or joins its open session. Call release when done with it.
 func (h *Hub) Acquire(ctx context.Context, id string) (device.Session, func(), error) {
 	h.mu.Lock()

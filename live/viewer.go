@@ -52,7 +52,13 @@ type ClientMessage struct {
 	Button string `json:"button,omitempty"`
 	// type
 	Text string `json:"text,omitempty"`
-	// "key" asks for a fresh key frame, after the viewer's decoder failed or fell behind.
+	// key: a DOM KeyboardEvent.code going down or up.
+	Code string `json:"code,omitempty"`
+	Down bool   `json:"down,omitempty"`
+	// rotate
+	Orientation string `json:"orientation,omitempty"`
+	// "keyframe" asks for a fresh key frame, after the viewer's decoder failed or fell behind. "pause" stops the
+	// stream while the viewer can't be seen, and "resume" starts it again.
 }
 
 type configMessage struct {
@@ -93,6 +99,8 @@ type viewer struct {
 	queue chan []byte
 	// wantKey asks for a fresh stream, so a viewer resumes on a key frame.
 	wantKey chan struct{}
+	// pause carries true to stop streaming and false to start again.
+	pause chan bool
 	// recovering is set by a dropped frame until the viewer has caught up and a key frame was asked for; pump only.
 	recovering bool
 	// produced is what the current stream sent since the last tick, and overshoot how far that runs over what it
@@ -119,7 +127,7 @@ func Run(ctx context.Context, sess device.Session, conn Conn, lim Limits, log *s
 		lim.Pixels = s.Width * s.Height
 	}
 	v := &viewer{sess: sess, conn: conn, ctl: NewController(lim), lim: lim, log: log,
-		queue: make(chan []byte, queueCap), wantKey: make(chan struct{}, 1), overshoot: 1}
+		queue: make(chan []byte, queueCap), wantKey: make(chan struct{}, 1), pause: make(chan bool, 1), overshoot: 1}
 	errs := make(chan error, 3)
 	go func() { errs <- v.read(ctx) }()
 	go func() { errs <- v.write(ctx) }()
@@ -136,26 +144,34 @@ func (v *viewer) options(bitrate int) device.StreamOptions {
 }
 
 // pump moves frames from the device to the queue. A new bitrate opens a second stream, and the viewer moves to it
-// on its first key frame, so a change never shows a gap.
+// on its first key frame, so a change never shows a gap. While the viewer is paused no stream is open.
 func (v *viewer) pump(ctx context.Context) error {
-	opts := v.options(v.ctl.Bitrate())
-	cur, err := v.sess.OpenStream(ctx, opts)
-	if err != nil {
-		v.sendError(ctx, err)
-		return err
-	}
-	defer func() { cur.Close() }()
-	var next device.Stream
-	var nextOpts device.StreamOptions
+	var cur, next device.Stream
+	var opts, nextOpts device.StreamOptions
 	defer func() {
-		if next != nil {
-			next.Close()
+		for _, st := range []device.Stream{cur, next} {
+			if st != nil {
+				st.Close()
+			}
 		}
 	}()
 	var params *h264.Params
-	var keyed bool
+	var keyed, paused bool
 	// A stream's first second carries its key frame and the encoder settling, so it says little about its rate.
-	since := time.Now()
+	var since time.Time
+	begin := func() error {
+		opts = v.options(v.ctl.Bitrate())
+		st, err := v.sess.OpenStream(ctx, opts)
+		if err != nil {
+			v.sendError(ctx, err)
+			return err
+		}
+		cur, keyed, since, v.produced = st, false, time.Now(), 0
+		return nil
+	}
+	if err := begin(); err != nil {
+		return err
+	}
 	t := time.NewTicker(tick)
 	defer t.Stop()
 	start := func(o device.StreamOptions) {
@@ -170,16 +186,37 @@ func (v *viewer) pump(ctx context.Context) error {
 		}
 		next, nextOpts = s, o
 	}
-	var nextFrames <-chan device.Frame
 	for {
-		nextFrames = nil
+		var curFrames, nextFrames <-chan device.Frame
+		if cur != nil {
+			curFrames = cur.Frames()
+		}
 		if next != nil {
 			nextFrames = next.Frames()
 		}
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
+		case p := <-v.pause:
+			if p == paused {
+				continue
+			}
+			if paused = p; paused {
+				for _, st := range []device.Stream{cur, next} {
+					if st != nil {
+						st.Close()
+					}
+				}
+				cur, next = nil, nil
+				continue
+			}
+			if err := begin(); err != nil {
+				return err
+			}
 		case <-t.C:
+			if paused {
+				continue
+			}
 			if time.Since(since) > time.Second {
 				v.overshoot = Overshoot(v.overshoot, float64(v.produced*8)/tick.Seconds(), opts.Bitrate)
 			}
@@ -191,7 +228,7 @@ func (v *viewer) pump(ctx context.Context) error {
 			}
 			v.sendStats(opts, s)
 		case <-v.wantKey:
-			if next == nil {
+			if !paused && next == nil {
 				start(v.options(v.ctl.Bitrate()))
 			}
 		case f, ok := <-nextFrames:
@@ -210,7 +247,7 @@ func (v *viewer) pump(ctx context.Context) error {
 			if err := v.forward(ctx, f, opts, &params, &keyed); err != nil {
 				return err
 			}
-		case f, ok := <-cur.Frames():
+		case f, ok := <-curFrames:
 			if !ok {
 				err := cur.Err()
 				if err == nil {
@@ -341,28 +378,55 @@ func (v *viewer) read(ctx context.Context) error {
 		switch m.Type {
 		case "ack":
 			v.ack(m.Seq, m.Backlog)
-		case "touch":
-			phase, ok := map[string]device.Phase{"down": device.Down, "move": device.Move, "up": device.Up}[m.Phase]
-			if ok {
-				v.input(ctx, func() error { return v.sess.Touch(ctx, device.Touch{Phase: phase, X: clamp(m.X), Y: clamp(m.Y)}) })
-			}
-		case "press":
-			v.input(ctx, func() error { return v.sess.Press(ctx, device.Button(m.Button)) })
-		case "type":
-			v.input(ctx, func() error { return v.sess.Type(ctx, m.Text) })
-		case "key":
+		case "keyframe":
 			select {
 			case v.wantKey <- struct{}{}:
 			default:
+			}
+		case "pause", "resume":
+			select {
+			case <-v.pause:
+			default:
+			}
+			v.pause <- m.Type == "pause"
+		default:
+			if err := Input(ctx, v.sess, m); err != nil {
+				v.sendError(ctx, err)
 			}
 		}
 	}
 }
 
-func (v *viewer) input(ctx context.Context, do func() error) {
-	if err := do(); err != nil {
-		v.sendError(ctx, err)
+// ErrNotInput is Input's answer to a message that isn't input.
+var ErrNotInput = errors.New("not an input message: touch, press, type, key or rotate")
+
+// Input applies a touch, press, type, key or rotate message to sess.
+func Input(ctx context.Context, sess device.Session, m ClientMessage) error {
+	switch m.Type {
+	case "touch":
+		phase, ok := map[string]device.Phase{"down": device.Down, "move": device.Move, "up": device.Up}[m.Phase]
+		if !ok {
+			return errors.New("phase is down, move or up")
+		}
+		return sess.Touch(ctx, device.Touch{Phase: phase, X: clamp(m.X), Y: clamp(m.Y)})
+	case "press":
+		return sess.Press(ctx, device.Button(m.Button))
+	case "type":
+		return sess.Type(ctx, m.Text)
+	case "key":
+		kb, ok := sess.(device.Keyboard)
+		if !ok {
+			return device.ErrUnsupported
+		}
+		return kb.Key(ctx, device.Key{Code: m.Code, Down: m.Down})
+	case "rotate":
+		r, ok := sess.(device.Rotator)
+		if !ok {
+			return device.ErrUnsupported
+		}
+		return r.Rotate(ctx, device.Orientation(m.Orientation))
 	}
+	return ErrNotInput
 }
 
 func clamp(f float64) float64 { return min(1, max(0, f)) }

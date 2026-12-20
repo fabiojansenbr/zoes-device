@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"time"
 
 	"github.com/coder/websocket"
@@ -57,6 +58,12 @@ func New(h *hub.Hub, opts Options) *Server {
 	s.mux.HandleFunc("POST /api/devices/{id}/screenshot", s.saveScreenshot)
 	s.mux.HandleFunc("GET /api/devices/{id}/ui", s.ui)
 	s.mux.HandleFunc("POST /api/devices/{id}/input", s.input)
+	s.mux.HandleFunc("GET /api/setup", s.setup)
+	s.mux.HandleFunc("GET /api/devices/{id}/app", s.watchApps)
+	s.mux.HandleFunc("GET /api/devices/{id}/apps/{app}/icon", s.appIcon)
+	s.mux.HandleFunc("GET /api/devices/{id}/usage", s.usage)
+	s.mux.HandleFunc("GET /api/devices/{id}/settings", s.settings)
+	s.mux.HandleFunc("POST /api/devices/{id}/settings", s.setSetting)
 	return s
 }
 
@@ -85,6 +92,8 @@ func status(err error) int {
 		return http.StatusNotFound
 	case errors.Is(err, device.ErrUnsupported):
 		return http.StatusNotImplemented
+	case errors.Is(err, errBadRequest):
+		return http.StatusBadRequest
 	}
 	return http.StatusBadGateway
 }
@@ -121,9 +130,13 @@ func (s *Server) stream(w http.ResponseWriter, r *http.Request) {
 	}
 	defer release()
 	scr := sess.Screen()
-	b, _ := json.Marshal(map[string]any{"type": "device", "info": sess.Info(), "screen": scr})
+	b, _ := json.Marshal(map[string]any{"type": "device", "info": sess.Info(), "screen": scr, "features": features(sess)})
 	c.Write(ctx, websocket.MessageText, b)
-	lim := live.Limits{Min: 500_000, Start: 4_000_000, Max: s.opts.MaxBitrate, Pixels: scr.Width * scr.Height, FPS: 60}
+	lim := live.Limits{Min: 500_000, Start: 2_000_000, Max: s.opts.MaxBitrate, Pixels: scr.Width * scr.Height, FPS: 60}
+	// A viewer back on a link it knows starts where it last settled rather than finding it again.
+	if hint, err := strconv.Atoi(r.URL.Query().Get("bitrate")); err == nil {
+		lim.Start = min(lim.Max, max(lim.Min, hint))
+	}
 	err = live.Run(ctx, sess, wsConn{c}, lim, s.opts.Log.With("device", sess.Info().ID))
 	if websocket.CloseStatus(err) == -1 && !errors.Is(err, context.Canceled) {
 		s.opts.Log.Info("viewer left", "err", err)
@@ -204,25 +217,12 @@ func (s *Server) input(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.with(w, r, func(sess device.Session) {
-		var err error
-		switch m.Type {
-		case "touch":
-			phase, ok := map[string]device.Phase{"down": device.Down, "move": device.Move, "up": device.Up}[m.Phase]
-			if !ok {
-				reply(w, http.StatusBadRequest, errors.New("phase is down, move or up"))
-				return
+		if err := live.Input(r.Context(), sess, m); err != nil {
+			code := status(err)
+			if errors.Is(err, live.ErrNotInput) {
+				code = http.StatusBadRequest
 			}
-			err = sess.Touch(r.Context(), device.Touch{Phase: phase, X: m.X, Y: m.Y})
-		case "press":
-			err = sess.Press(r.Context(), device.Button(m.Button))
-		case "type":
-			err = sess.Type(r.Context(), m.Text)
-		default:
-			reply(w, http.StatusBadRequest, errors.New("type is touch, press or type"))
-			return
-		}
-		if err != nil {
-			reply(w, status(err), err)
+			reply(w, code, err)
 			return
 		}
 		reply(w, http.StatusOK, map[string]bool{"ok": true})

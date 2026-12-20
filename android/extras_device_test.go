@@ -62,7 +62,8 @@ func TestTheFrontAppFollowsWhatIsLaunched(t *testing.T) {
 	if !first.Home || first.Name != "Home" {
 		t.Fatalf("the launcher isn't Home: %+v", first)
 	}
-	shell(t, s, "monkey", "-p", "com.android.settings", "-c", "android.intent.category.LAUNCHER", "1")
+	// Cleared, since Settings would otherwise come back on the page another test left, which may be another app's.
+	shell(t, s, "am", "start", "--activity-clear-task", "-a", "android.settings.SETTINGS")
 	var app device.App
 	for app = range ch {
 		t.Logf("then: %+v", app)
